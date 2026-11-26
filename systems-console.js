@@ -47,29 +47,6 @@ window.addEventListener("scroll", queueProgress, { passive: true });
 window.addEventListener("resize", queueProgress);
 queueProgress();
 
-// A small depth shift keeps the real event photos feeling like objects in the
-// field archive. It is limited to visible images and disabled for reduced motion.
-if (!reduceMotion.matches) {
-  const photos = [...document.querySelectorAll("[data-photo-depth]")];
-  let photoFrame = 0;
-  function updatePhotoDepth() {
-    photoFrame = 0;
-    const viewportMiddle = window.innerHeight / 2;
-    photos.forEach(photo => {
-      const box = photo.parentElement.getBoundingClientRect();
-      if (box.bottom < 0 || box.top > window.innerHeight) return;
-      const distance = (box.top + box.height / 2 - viewportMiddle) / window.innerHeight;
-      const shift = Math.max(-16, Math.min(16, -distance * 24));
-      photo.style.setProperty("--photo-y", `${shift.toFixed(1)}px`);
-    });
-  }
-  function queuePhotoDepth() {
-    if (!photoFrame) photoFrame = requestAnimationFrame(updatePhotoDepth);
-  }
-  window.addEventListener("scroll", queuePhotoDepth, { passive: true });
-  window.addEventListener("resize", queuePhotoDepth);
-  queuePhotoDepth();
-}
 
 // Only hide sections when the browser can reveal them again.
 if ("IntersectionObserver" in window && !reduceMotion.matches) {
@@ -84,48 +61,17 @@ if ("IntersectionObserver" in window && !reduceMotion.matches) {
   document.querySelectorAll("[data-reveal]").forEach(element => revealObserver.observe(element));
 }
 
-const routeCopy = document.querySelector("[data-route-copy]");
-const routeText = {
-  "01": "Start with the actual input: a signal, a user need, or the thing that keeps going wrong.",
-  "02": "Build a small real slice so the constraint shows up in working code or hardware.",
-  "03": "Try the missing frame, bad packet, awkward user path, and second run.",
-  "04": "Leave an explanation the next person can follow without standing beside me."
-};
-document.querySelectorAll("[data-route]").forEach(button => {
-  button.addEventListener("click", () => {
-    document.querySelectorAll("[data-route]").forEach(item => {
-      const active = item === button;
-      item.classList.toggle("is-active", active);
-      item.setAttribute("aria-pressed", String(active));
-    });
-    document.querySelector(".system-figure")?.setAttribute("data-active", button.dataset.route);
-    if (routeCopy) routeCopy.textContent = routeText[button.dataset.route] || "";
-  });
+const gridConsole = document.querySelector(".grid-console");
+const gridButton = gridConsole.querySelector("[data-grid-toggle]");
+const gridStatus = gridConsole.querySelector("[data-grid-status]");
+gridButton.hidden = false;
+gridButton.addEventListener("click", () => {
+  const onReserve = gridConsole.dataset.supply === "primary";
+  gridConsole.dataset.supply = onReserve ? "reserve" : "primary";
+  gridStatus.textContent = onReserve ? "Feeder B online · A unavailable" : "Feeder A online";
+  gridButton.textContent = onReserve ? "Restore feeder A" : "Simulate outage";
 });
 
-// The instrument surfaces respond to a pointer only when there is a precise
-// pointer and motion is allowed. Touch and keyboard users get the same content.
-if (window.matchMedia("(hover: hover) and (pointer: fine)").matches && !reduceMotion.matches) {
-  document.querySelectorAll("[data-depth-scene]").forEach(scene => {
-    let frame = 0;
-    scene.addEventListener("pointermove", event => {
-      if (event.pointerType !== "mouse") return;
-      const bounds = scene.getBoundingClientRect();
-      const x = ((event.clientX - bounds.left) / bounds.width - .5) * 2;
-      const y = ((event.clientY - bounds.top) / bounds.height - .5) * 2;
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() => {
-        scene.style.setProperty("--tilt-x", `${(-y * 3).toFixed(2)}deg`);
-        scene.style.setProperty("--tilt-y", `${(x * 5).toFixed(2)}deg`);
-      });
-    });
-    scene.addEventListener("pointerleave", () => {
-      cancelAnimationFrame(frame);
-      scene.style.setProperty("--tilt-x", "0deg");
-      scene.style.setProperty("--tilt-y", "0deg");
-    });
-  });
-}
 
 const canDemo = document.querySelector("[data-can-demo]");
 if (canDemo) {
@@ -201,3 +147,106 @@ if ("IntersectionObserver" in window) {
   }, { rootMargin: "-18% 0px -60% 0px", threshold: 0 });
   document.querySelectorAll("#work, #lab, #current, #training, #beyond, #contact").forEach(section => navObserver.observe(section));
 }
+
+const scopeScene = document.querySelector("#scope-replay");
+const filmScene = document.querySelector("#event-photos");
+const replayPreference = window.matchMedia("(prefers-reduced-motion: no-preference) and (min-height: 680px)");
+const traceWindow = scopeScene.querySelector("[data-trace-window]");
+const cursor = scopeScene.querySelector(".replay-cursor");
+const readout = scopeScene.querySelector("[data-replay-status]");
+const rotor = scopeScene.querySelector("[data-fan-rotor]");
+const shots = [...filmScene.querySelectorAll(".film-shot")];
+const clamp = value => Math.min(1, Math.max(0, value));
+let lastScopeProgress;
+let lastFilmProgress;
+let irisRadius = 0;
+
+function sceneProgress(scene, stage) {
+  const pin = parseFloat(getComputedStyle(stage).top);
+  return clamp((pin - scene.getBoundingClientRect().top) / Math.max(1, scene.offsetHeight - stage.offsetHeight));
+}
+
+function drawScope(progress) {
+  const x = 35 + 830 * progress;
+  traceWindow.setAttribute("width", String(x));
+  cursor.setAttribute("transform", `translate(${x} 0)`);
+  // Match the powered rotation at cutoff, then coast to a stop over the last division.
+  const cutoff = 687;
+  const coast = clamp((x - cutoff) / 120);
+  const travel = Math.min(x, cutoff) - 35 + 120 * (coast - coast * coast / 2);
+  rotor.setAttribute("transform", `rotate(${travel * 1.8})`);
+  const message = x < 586 ? "Fresh RPM frames · fan running"
+    : x < 687 ? "Waiting for the next frame" : "Timeout · fan switched off";
+  if (readout.textContent !== message) readout.textContent = message;
+}
+
+function setAperture(shot, opening) {
+  if (opening === 0 || opening === 1) {
+    shot.style.setProperty("--aperture", opening ? "none" : "inset(50%)");
+    shot.style.setProperty("--blade-opacity", 0);
+    return;
+  }
+  const eased = opening * opening * (3 - 2 * opening);
+  const radius = irisRadius * eased;
+  const angle = -36 + 60 * eased;
+  const points = [];
+  for (let blade = 0; blade < 6; blade++) {
+    const theta = (angle + blade * 60) * Math.PI / 180;
+    const x = (radius * Math.cos(theta)).toFixed(2);
+    const y = (radius * Math.sin(theta)).toFixed(2);
+    points.push(`calc(50% + ${x}px) calc(50% + ${y}px)`);
+  }
+  shot.style.setProperty("--aperture", `polygon(${points.join(",")})`);
+  shot.style.setProperty("--blade-angle", `${angle}deg`);
+  shot.style.setProperty("--blade-scale", radius / 100);
+  shot.style.setProperty("--blade-opacity", Math.sin(Math.PI * opening));
+}
+
+function drawFilm(progress) {
+  const position = progress * (shots.length - 1);
+  shots.forEach((shot, index) => {
+    const entry = index === 0 ? 1 : clamp((position - index + .62) / .48);
+    const distance = position - index;
+    if (index > 0) setAperture(shot, entry);
+    shot.style.setProperty("--caption-opacity", clamp((.5 - Math.abs(distance)) / .12));
+    shot.style.setProperty("--caption-travel", `${-54 * Math.max(-1, Math.min(1, distance))}px`);
+  });
+}
+
+let replayFrame = 0;
+function updateReplays() {
+  replayFrame = 0;
+  if (!replayPreference.matches) return;
+  const scopeProgress = sceneProgress(scopeScene, scopeScene.firstElementChild);
+  const filmProgress = sceneProgress(filmScene, filmScene.firstElementChild);
+  if (scopeProgress !== lastScopeProgress) drawScope(scopeProgress);
+  if (filmProgress !== lastFilmProgress) drawFilm(filmProgress);
+  lastScopeProgress = scopeProgress;
+  lastFilmProgress = filmProgress;
+}
+function queueReplay() {
+  if (!replayFrame && replayPreference.matches) replayFrame = requestAnimationFrame(updateReplays);
+}
+function sizeReplay() {
+  if (!replayPreference.matches) return;
+  const image = shots[0].querySelector(".film-image").getBoundingClientRect();
+  // The hexagon's shortest radius must clear all four corners at full aperture.
+  irisRadius = Math.hypot(image.width, image.height) / Math.sqrt(3);
+  lastFilmProgress = undefined;
+  queueReplay();
+}
+function setReplayMode() {
+  document.documentElement.classList.toggle("scroll-replay", replayPreference.matches);
+  lastScopeProgress = undefined;
+  if (replayPreference.matches) sizeReplay();
+  else {
+    traceWindow.setAttribute("width", "900");
+    rotor.removeAttribute("transform");
+    readout.textContent = "Timeout · fan switched off";
+  }
+}
+window.addEventListener("scroll", queueReplay, { passive: true });
+window.addEventListener("resize", sizeReplay);
+window.addEventListener("load", sizeReplay);
+replayPreference.addEventListener("change", setReplayMode);
+setReplayMode();
